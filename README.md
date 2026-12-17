@@ -33,7 +33,3 @@ To build the standalone Windows installer (`installer/`):
 Set-Location installer
 cargo build --release --offline
 ```
-
-## Configuring Auto-Update
-
-Set `GITHUB_REPO` in `src/updater.rs` to `"owner/repo"` or `"https://github.com/owner/repo"`.
