@@ -4,6 +4,12 @@ An ultra-lightweight, native Windows Disk Space Analyzer written in Rust + Win32
 
 Developed by **Mr. Dipendu Das**.
 
+
+
+
+<img width="1087" height="672" alt="pic 1" src="https://github.com/user-attachments/assets/db53637a-ccb1-4a7a-a69e-1bc3242f9593" />
+
+
 ## Features
 
 - **Modern Drive Cards**: Visual drive overview with native Windows drive icons, capacity bars, status pills, and quick Open / Analyze actions.
@@ -27,6 +33,3 @@ Set-Location installer
 cargo build --release --offline
 ```
 
-## Configuring Auto-Update
-
-Set `GITHUB_REPO` in `src/updater.rs` to `"owner/repo"` or `"https://github.com/owner/repo"`.
