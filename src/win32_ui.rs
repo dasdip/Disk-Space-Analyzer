@@ -1752,6 +1752,40 @@ impl AppState {
     }
 }
 
+unsafe fn shortcut_cmd_for_vk(vk: u16) -> Option<u16> {
+    unsafe {
+        if GetKeyState(0x11) < 0 || GetKeyState(0x12) < 0 {
+            return None;
+        }
+        let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
+        match vk {
+            0x48 => Some(IDM_HOME),       // H
+            0x41 => Some(IDM_ANALYZE),    // A
+            0x42 | 0x08 => Some(IDM_BACK), // B or Backspace
+            0x45 => Some(IDM_EXPLORER),   // E
+            0x43 => Some(IDM_CMD),        // C
+            0x50 => Some(IDM_PROPERTIES), // P
+            0x44 => Some(IDM_DELETE),     // D
+            0x2E => Some(if shift { IDM_DELETE_PERM } else { IDM_DELETE }), // Del / Shift+Del
+            0x74 => Some(IDM_REFRESH),    // F5
+            0x70 => Some(IDM_ABOUT),      // F1
+            _ => None,
+        }
+    }
+}
+
+unsafe fn try_forward_shortcut(child_hwnd: HWND, vk: u16) -> bool {
+    unsafe {
+        if let Some(cmd) = shortcut_cmd_for_vk(vk) {
+            if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(child_hwnd) {
+                SendMessageW(parent, WM_COMMAND, Some(WPARAM(cmd as usize)), Some(LPARAM(0)));
+                return true;
+            }
+        }
+        false
+    }
+}
+
 unsafe extern "system" fn tree_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -1770,13 +1804,8 @@ unsafe extern "system" fn tree_subclass_proc(
                 }
             }
         }
-        if msg == WM_KEYDOWN && wparam.0 as u16 == 0x2E {
-            if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
-                let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
-                let cmd = if shift { IDM_DELETE_PERM } else { IDM_DELETE };
-                SendMessageW(parent, WM_COMMAND, Some(WPARAM(cmd as usize)), Some(LPARAM(0)));
-                return LRESULT(0);
-            }
+        if msg == WM_KEYDOWN && try_forward_shortcut(hwnd, wparam.0 as u16) {
+            return LRESULT(0);
         }
         if msg == WM_SETCURSOR && (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
             let mut pt = windows::Win32::Foundation::POINT::default();
@@ -1823,13 +1852,8 @@ unsafe extern "system" fn list_subclass_proc(
                 }
             }
         }
-        if msg == WM_KEYDOWN && wparam.0 as u16 == 0x2E {
-            if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
-                let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
-                let cmd = if shift { IDM_DELETE_PERM } else { IDM_DELETE };
-                SendMessageW(parent, WM_COMMAND, Some(WPARAM(cmd as usize)), Some(LPARAM(0)));
-                return LRESULT(0);
-            }
+        if msg == WM_KEYDOWN && try_forward_shortcut(hwnd, wparam.0 as u16) {
+            return LRESULT(0);
         }
         if msg == WM_SETCURSOR && (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
             let mut pt = windows::Win32::Foundation::POINT::default();

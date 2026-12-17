@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
 /// Set this to your GitHub repository, e.g. `"owner/repo"` or `"https://github.com/owner/repo"`.
-pub const GITHUB_REPO: &str = "";
+pub const GITHUB_REPO: &str = "dasdip/Disk-Space-Analyzer";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone)]
