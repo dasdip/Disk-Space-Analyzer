@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_URL, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
@@ -160,24 +160,83 @@ pub fn parse_github_release_json(json: &str) -> Option<UpdateInfo> {
     })
 }
 
+pub fn parse_expanded_assets_html(html: &str, owner: &str, repo: &str, tag: &str) -> Option<UpdateInfo> {
+    let prefix = format!("/{}/{}/releases/download/", owner, repo);
+    let mut urls: Vec<String> = Vec::new();
+    let mut idx = 0;
+    while let Some(pos) = html[idx..].find(&prefix) {
+        let start = idx + pos;
+        let rest = &html[start..];
+        let end = rest
+            .find(['"', '\'', ' ', '<', '>'])
+            .unwrap_or(rest.len());
+        let rel = &rest[..end];
+        urls.push(format!("https://github.com{}", rel));
+        idx = start + end;
+    }
+
+    let chosen = urls
+        .iter()
+        .find(|u| {
+            let low = u.to_lowercase();
+            low.ends_with(".exe") || low.ends_with(".msi")
+        })
+        .or_else(|| urls.first())?;
+
+    let file_name = chosen
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("DiskSpaceAnalyzer-Update.exe")
+        .to_string();
+
+    Some(UpdateInfo {
+        version: tag.trim().trim_start_matches(['v', 'V']).to_string(),
+        notes: format!("Release {} is available on GitHub.", tag),
+        download_url: chosen.clone(),
+        file_name,
+    })
+}
+
 pub fn check_for_updates() -> UpdateCheckResult {
     let Some((owner, repo)) = parse_owner_repo(GITHUB_REPO) else {
         return UpdateCheckResult::NotConfigured;
     };
-    let api_url = format!(
-        "https://api.github.com/repos/{}/{}/releases/latest",
-        owner, repo
+    let latest_url = format!("https://github.com/{}/{}/releases/latest", owner, repo);
+    let (final_url, body) = match http_get_string_with_final_url(&latest_url) {
+        Ok(res) => res,
+        Err(e) => return UpdateCheckResult::Error(e),
+    };
+
+    let tag = final_url
+        .split("/releases/tag/")
+        .nth(1)
+        .map(|s| s.split(['?', '#', '/']).next().unwrap_or("").to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let marker = format!("/{}/{}/releases/tag/", owner, repo);
+            body.split(&marker)
+                .nth(1)
+                .map(|s| s.split(['"', '\'', '?', '#', '<', '>']).next().unwrap_or("").to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let Some(tag) = tag else {
+        return UpdateCheckResult::UpToDate;
+    };
+
+    if !is_newer_version(&tag, CURRENT_VERSION) {
+        return UpdateCheckResult::UpToDate;
+    }
+
+    let assets_url = format!(
+        "https://github.com/{}/{}/releases/expanded_assets/{}",
+        owner, repo, tag
     );
-    match http_get_string(&api_url) {
-        Ok(body) => match parse_github_release_json(&body) {
-            Some(info) => {
-                if is_newer_version(&info.version, CURRENT_VERSION) {
-                    UpdateCheckResult::UpdateAvailable(info)
-                } else {
-                    UpdateCheckResult::UpToDate
-                }
-            }
-            None => UpdateCheckResult::Error("No downloadable release asset found.".to_string()),
+    match http_get_string_with_final_url(&assets_url) {
+        Ok((_, assets_html)) => match parse_expanded_assets_html(&assets_html, &owner, &repo, &tag) {
+            Some(info) => UpdateCheckResult::UpdateAvailable(info),
+            None => UpdateCheckResult::Error("No downloadable installer found in release.".to_string()),
         },
         Err(e) => UpdateCheckResult::Error(e),
     }
@@ -320,8 +379,28 @@ fn open_http_request(url: &str, accept_json: bool) -> Result<(WinHttpGuard, WinH
     }
 }
 
-fn http_get_string(url: &str) -> Result<String, String> {
-    let (_s, _c, req, _) = open_http_request(url, true)?;
+fn http_get_string_with_final_url(url: &str) -> Result<(String, String), String> {
+    let (_s, _c, req, _) = open_http_request(url, false)?;
+    let mut url_buf = vec![0u16; 2048];
+    let mut url_bytes = (url_buf.len() * 2) as u32;
+    let final_url = unsafe {
+        if WinHttpQueryOption(
+            req.0,
+            WINHTTP_OPTION_URL,
+            Some(url_buf.as_mut_ptr() as *mut _),
+            &mut url_bytes,
+        )
+        .is_ok()
+        {
+            let chars = (url_bytes as usize / 2).min(url_buf.len());
+            String::from_utf16_lossy(&url_buf[..chars])
+                .trim_end_matches('\0')
+                .to_string()
+        } else {
+            url.to_string()
+        }
+    };
+
     let mut out = Vec::with_capacity(8192);
     let mut buf = [0u8; 8192];
     unsafe {
@@ -342,7 +421,8 @@ fn http_get_string(url: &str) -> Result<String, String> {
             out.extend_from_slice(&buf[..read as usize]);
         }
     }
-    String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 response: {}", e))
+    let body = String::from_utf8_lossy(&out).into_owned();
+    Ok((final_url, body))
 }
 
 pub fn download_file_with_progress<F>(
@@ -458,5 +538,17 @@ mod tests {
         assert_eq!(info.version, "1.1.0");
         assert_eq!(info.file_name, "DiskSpaceAnalyzer-Setup.exe");
         assert!(info.notes.contains("Added drive cards"));
+    }
+
+    #[test]
+    fn test_parse_expanded_assets_html() {
+        let html = r#"<a href="/dasdip/Disk-Space-Analyzer/releases/download/v1.0.1/DiskSpaceAnalyzer-Setup-1.0.1.exe">Setup</a>"#;
+        let info = parse_expanded_assets_html(html, "dasdip", "Disk-Space-Analyzer", "v1.0.1").unwrap();
+        assert_eq!(info.version, "1.0.1");
+        assert_eq!(info.file_name, "DiskSpaceAnalyzer-Setup-1.0.1.exe");
+        assert_eq!(
+            info.download_url,
+            "https://github.com/dasdip/Disk-Space-Analyzer/releases/download/v1.0.1/DiskSpaceAnalyzer-Setup-1.0.1.exe"
+        );
     }
 }

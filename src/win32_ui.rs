@@ -709,9 +709,9 @@ impl AppState {
             ),
             (IDM_BACK, "B", "Back", can_back, false, 72),
             (IDM_EXPLORER, "E", "Explorer", has_path, false, 88),
-            (IDM_CMD, "C", "Command Prompt", has_path, false, 146),
-            (IDM_PROPERTIES, "P", "Properties", true, false, 96),
-            (IDM_DELETE, "D", "Delete (to Recycle Bin)", can_del, false, 176),
+            (IDM_CMD, "C", "Command Prompt", has_path, false, 156),
+            (IDM_PROPERTIES, "P", "Properties", true, false, 106),
+            (IDM_DELETE, "D", "Delete (to Recycle Bin)", can_del, false, 180),
         ];
 
         self.toolbar_btns.clear();
@@ -1334,6 +1334,9 @@ impl AppState {
                                 self.selected_node = Some(t.root);
                             }
                             unsafe {
+                                let mut rc = RECT::default();
+                                let _ = GetClientRect(self.hwnd, &mut rc);
+                                self.update_toolbar_layout(rc.right - rc.left);
                                 self.populate_tree();
                                 self.populate_list();
                                 let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -1347,6 +1350,9 @@ impl AppState {
                         self.current_dir = sel;
                         self.selected_node = Some(sel);
                         unsafe {
+                            let mut rc = RECT::default();
+                            let _ = GetClientRect(self.hwnd, &mut rc);
+                            self.update_toolbar_layout(rc.right - rc.left);
                             self.populate_tree();
                             self.populate_list();
                             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -3196,7 +3202,12 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             right: rc.right - 18,
             bottom: rc.top + 32,
         };
-        DrawTextW(hdc, &mut hdr_w, &mut hdr_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(
+            hdc,
+            &mut hdr_w,
+            &mut hdr_rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | windows::Win32::Graphics::Gdi::DT_NOPREFIX,
+        );
 
         SelectObject(hdc, state.font_small.into());
         SetTextColor(hdc, pal.text_muted);
