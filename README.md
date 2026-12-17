@@ -1,8 +1,15 @@
+
 # Disk Space Analyzer
 
 An ultra-lightweight, native Windows Disk Space Analyzer written in Rust + Win32 (`~635 KB` executable, `<10 MB` RAM).
 
 Developed by **Mr. Dipendu Das**.
+
+
+
+<img width="1082" height="667" alt="pic 1" src="https://github.com/user-attachments/assets/cb6a0439-d18f-4076-99d8-fea232fd814a" />
+
+
 
 ## Features
 
