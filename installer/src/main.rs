@@ -22,19 +22,19 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     REG_DWORD, REG_SZ,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, LoadIconW, MessageBoxW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MB_ICONINFORMATION, MB_OK, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
-    WS_VISIBLE,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, LoadIconW,
+    MessageBoxW, PostQuitMessage, RegisterClassW, SetCursor, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, ASFW_ANY, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW,
+    IDC_HAND, MB_ICONINFORMATION, MB_OK, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
+    WNDCLASSW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
 const PAYLOAD_EXE: &[u8] = include_bytes!("../../target/release/disk-space-analyzer.exe");
-const APP_VERSION: &str = "1.0.0";
+const APP_VERSION: &str = "1.0.1";
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -292,16 +292,11 @@ unsafe extern "system" fn setup_wnd_proc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     } else {
                         let exe = st.install_dir.join("disk-space-analyzer.exe");
-                        let verb = to_wide("open");
-                        let file = to_wide(&exe.to_string_lossy());
-                        ShellExecuteW(
-                            None,
-                            PCWSTR(verb.as_ptr()),
-                            PCWSTR(file.as_ptr()),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_SHOW,
-                        );
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let _ = std::process::Command::new(&exe)
+                            .current_dir(&st.install_dir)
+                            .spawn();
                         let _ = DestroyWindow(hwnd);
                     }
                 }

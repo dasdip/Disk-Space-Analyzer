@@ -19,12 +19,12 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, REC
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    LineTo, MoveToEx, RoundRect, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, IntersectClipRect,
+    InvalidateRect, LineTo, MoveToEx, RestoreDC, RoundRect, SaveDC, ScreenToClient, SelectObject,
+    SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_SWISS, FW_BOLD,
+    FW_NORMAL, HBRUSH, HDC, HFONT, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -71,8 +71,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_YESNO, MF_OWNERDRAW, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOZORDER, SW_HIDE, SW_SHOW,
     TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_CREATE, WM_DESTROY,
     WM_DRAWITEM, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MEASUREITEM, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_MEASUREITEM, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 const WM_APP_SCAN_DONE: u32 = WM_APP + 1;
@@ -379,6 +379,12 @@ struct AppState {
     menubar_items: Vec<MenuBarItem>,
     popup_entries: Vec<PopupEntry>,
     drive_cards: Vec<DriveCardHit>,
+    cards_scroll_y: i32,
+    cards_max_scroll: i32,
+    cards_sb_track: RECT,
+    cards_sb_thumb: RECT,
+    dragging_cards_scroll: bool,
+    cards_drag_offset: i32,
     hovered_btn: Option<u16>,
     hovered_menu: Option<usize>,
     hovered_card: Option<usize>,
@@ -499,6 +505,7 @@ pub fn run() {
         .expect("CreateWindowExW failed");
 
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
@@ -1686,6 +1693,9 @@ impl AppState {
         };
         let show_cards = self.viewing_computer || self.tree.is_none();
         self.drive_cards.clear();
+        self.cards_max_scroll = 0;
+        self.cards_sb_track = RECT::default();
+        self.cards_sb_thumb = RECT::default();
         unsafe {
             let _ = SetWindowPos(
                 self.tree_hwnd,
@@ -1713,18 +1723,51 @@ impl AppState {
                 let pad_x = 18;
                 let header_h = 52;
                 let gap = 14;
-                let cols = if list_w >= 520 && self.drives.len() > 1 { 2 } else { 1 };
-                let card_w = ((list_w - pad_x * 2 - gap * (cols - 1)) / cols).max(200);
-                let rows = ((self.drives.len() as i32) + cols - 1) / cols;
-                let avail_h = (body_h - header_h - 14).max(110);
-                let max_card_h = ((avail_h - gap * (rows - 1).max(0)) / rows.max(1)).clamp(108, 148);
-                let card_h = max_card_h;
+                let card_h = 148;
+                let cols_guess = if list_w >= 520 && self.drives.len() > 1 { 2 } else { 1 };
+                let rows = ((self.drives.len() as i32) + cols_guess - 1) / cols_guess;
+                let total_h = header_h + rows * card_h + (rows - 1).max(0) * gap + 14;
+                self.cards_max_scroll = (total_h - body_h).max(0);
+                self.cards_scroll_y = self.cards_scroll_y.clamp(0, self.cards_max_scroll);
+
+                let sb_w = if self.cards_max_scroll > 0 { 14 } else { 0 };
+                let content_w = (list_w - sb_w).max(200);
+                let cols = if content_w >= 520 && self.drives.len() > 1 { 2 } else { 1 };
+                let card_w = ((content_w - pad_x * 2 - gap * (cols - 1)) / cols).max(200);
+
+                if self.cards_max_scroll > 0 {
+                    let track_top = body_top + header_h;
+                    let track_bot = (body_top + body_h - 8).max(track_top + 24);
+                    let track_h = (track_bot - track_top).max(24);
+                    self.cards_sb_track = RECT {
+                        left: list_x + list_w - 12,
+                        top: track_top,
+                        right: list_x + list_w - 4,
+                        bottom: track_bot,
+                    };
+                    let view_h = (body_h - header_h).max(40);
+                    let scroll_content_h = (total_h - header_h).max(view_h);
+                    let thumb_h = ((track_h as f32 * (view_h as f32 / scroll_content_h as f32))
+                        .round() as i32)
+                        .clamp(28, track_h);
+                    let travel = (track_h - thumb_h).max(1);
+                    let thumb_top = track_top
+                        + ((self.cards_scroll_y as f32 / self.cards_max_scroll as f32)
+                            * travel as f32)
+                            .round() as i32;
+                    self.cards_sb_thumb = RECT {
+                        left: self.cards_sb_track.left,
+                        top: thumb_top,
+                        right: self.cards_sb_track.right,
+                        bottom: thumb_top + thumb_h,
+                    };
+                }
 
                 for (idx, _) in self.drives.iter().enumerate() {
                     let col = (idx as i32) % cols;
                     let row = (idx as i32) / cols;
                     let cx = list_x + pad_x + col * (card_w + gap);
-                    let cy = body_top + header_h + row * (card_h + gap);
+                    let cy = body_top + header_h + row * (card_h + gap) - self.cards_scroll_y;
                     let card_rc = RECT {
                         left: cx,
                         top: cy,
@@ -2033,6 +2076,12 @@ unsafe extern "system" fn wnd_proc(
                 menubar_items: Vec::new(),
                 popup_entries: Vec::new(),
                 drive_cards: Vec::new(),
+                cards_scroll_y: 0,
+                cards_max_scroll: 0,
+                cards_sb_track: RECT::default(),
+                cards_sb_thumb: RECT::default(),
+                dragging_cards_scroll: false,
+                cards_drag_offset: 0,
                 hovered_btn: None,
                 hovered_menu: None,
                 hovered_card: None,
@@ -2216,6 +2265,20 @@ unsafe extern "system" fn wnd_proc(
                     let _ = TrackMouseEvent(&mut tme);
                     state.tracking_mouse = true;
                 }
+                if state.dragging_cards_scroll && state.cards_max_scroll > 0 {
+                    let track_h = (state.cards_sb_track.bottom - state.cards_sb_track.top).max(1);
+                    let thumb_h = (state.cards_sb_thumb.bottom - state.cards_sb_thumb.top).max(1);
+                    let travel = (track_h - thumb_h).max(1);
+                    let rel = (y - state.cards_drag_offset - state.cards_sb_track.top).clamp(0, travel);
+                    state.cards_scroll_y = ((rel as f32 / travel as f32)
+                        * state.cards_max_scroll as f32)
+                        .round() as i32;
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    state.layout_children(rc.right - rc.left, rc.bottom - rc.top);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    return LRESULT(0);
+                }
                 if state.dragging_split {
                     let mut rc = RECT::default();
                     let _ = GetClientRect(hwnd, &mut rc);
@@ -2255,7 +2318,9 @@ unsafe extern "system" fn wnd_proc(
                         false,
                     );
                 }
-                let (new_card, new_card_btn) = if state.viewing_computer || state.tree.is_none() {
+                let (new_card, new_card_btn) = if (state.viewing_computer || state.tree.is_none())
+                    && y >= TOP_CHROME_H + 50
+                {
                     if let Some(c) = state.drive_cards.iter().find(|c| {
                         x >= c.card_rc.left && x <= c.card_rc.right && y >= c.card_rc.top && y <= c.card_rc.bottom
                     }) {
@@ -2340,21 +2405,62 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
                 if state.viewing_computer || state.tree.is_none() {
-                    if let Some(c) = state.drive_cards.iter().find(|c| {
-                        x >= c.card_rc.left && x <= c.card_rc.right && y >= c.card_rc.top && y <= c.card_rc.bottom
-                    }).cloned() {
-                        state.selected_drive_idx = c.drive_idx;
-                        state.update_toolbar_layout(rc.right - rc.left);
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                        if x >= c.open_rc.left && x <= c.open_rc.right && y >= c.open_rc.top && y <= c.open_rc.bottom {
-                            state.handle_command(IDM_OPEN_ITEM);
-                        } else if x >= c.analyze_rc.left && x <= c.analyze_rc.right && y >= c.analyze_rc.top && y <= c.analyze_rc.bottom {
-                            state.handle_command(IDM_ANALYZE);
+                    if state.cards_max_scroll > 0
+                        && x >= state.cards_sb_track.left - 4
+                        && x <= state.cards_sb_track.right + 4
+                        && y >= state.cards_sb_track.top
+                        && y <= state.cards_sb_track.bottom
+                    {
+                        if y >= state.cards_sb_thumb.top && y <= state.cards_sb_thumb.bottom {
+                            state.cards_drag_offset = y - state.cards_sb_thumb.top;
+                        } else {
+                            let thumb_h = state.cards_sb_thumb.bottom - state.cards_sb_thumb.top;
+                            state.cards_drag_offset = thumb_h / 2;
+                            let track_h = (state.cards_sb_track.bottom - state.cards_sb_track.top).max(1);
+                            let travel = (track_h - thumb_h).max(1);
+                            let rel = (y - state.cards_drag_offset - state.cards_sb_track.top).clamp(0, travel);
+                            state.cards_scroll_y = ((rel as f32 / travel as f32)
+                                * state.cards_max_scroll as f32)
+                                .round() as i32;
+                            state.layout_children(rc.right - rc.left, rc.bottom - rc.top);
+                            let _ = InvalidateRect(Some(hwnd), None, false);
                         }
+                        state.dragging_cards_scroll = true;
+                        SetCapture(hwnd);
                         return LRESULT(0);
+                    }
+                    if y >= TOP_CHROME_H + 50 {
+                        if let Some(c) = state.drive_cards.iter().find(|c| {
+                            x >= c.card_rc.left && x <= c.card_rc.right && y >= c.card_rc.top && y <= c.card_rc.bottom
+                        }).cloned() {
+                            state.selected_drive_idx = c.drive_idx;
+                            state.update_toolbar_layout(rc.right - rc.left);
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                            if x >= c.open_rc.left && x <= c.open_rc.right && y >= c.open_rc.top && y <= c.open_rc.bottom {
+                                state.handle_command(IDM_OPEN_ITEM);
+                            } else if x >= c.analyze_rc.left && x <= c.analyze_rc.right && y >= c.analyze_rc.top && y <= c.analyze_rc.bottom {
+                                state.handle_command(IDM_ANALYZE);
+                            }
+                            return LRESULT(0);
+                        }
                     }
                 }
                 return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                if (state.viewing_computer || state.tree.is_none()) && state.cards_max_scroll > 0 {
+                    let delta = ((wparam.0 >> 16) as i16) as i32;
+                    let step = ((delta as f32 / 120.0) * 56.0).round() as i32;
+                    let next = (state.cards_scroll_y - step).clamp(0, state.cards_max_scroll);
+                    if next != state.cards_scroll_y {
+                        state.cards_scroll_y = next;
+                        let mut rc = RECT::default();
+                        let _ = GetClientRect(hwnd, &mut rc);
+                        state.layout_children(rc.right - rc.left, rc.bottom - rc.top);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
             }
             WM_LBUTTONDBLCLK => {
                 if state.viewing_computer || state.tree.is_none() {
@@ -2485,8 +2591,9 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
-                if state.dragging_split {
+                if state.dragging_split || state.dragging_cards_scroll {
                     state.dragging_split = false;
+                    state.dragging_cards_scroll = false;
                     let _ = ReleaseCapture();
                 }
                 return LRESULT(0);
@@ -3225,12 +3332,15 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
         };
         DrawTextW(hdc, &mut sub_w, &mut sub_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
+        let saved = SaveDC(hdc);
+        IntersectClipRect(hdc, rc.left, rc.top + 50, rc.right, rc.bottom);
+
         for hit in &state.drive_cards {
             let Some(d) = state.drives.get(hit.drive_idx) else {
                 continue;
             };
             let r = hit.card_rc;
-            if r.bottom > rc.bottom {
+            if r.bottom <= rc.top + 50 || r.top >= rc.bottom {
                 continue;
             }
             let is_sel = state.selected_drive_idx == hit.drive_idx;
@@ -3317,7 +3427,7 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
                 DrawTextW(hdc, &mut let_w, &mut let_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
-            // Status pill on top right
+            // Status pill on second row right
             let status_txt = if is_analyzing {
                 "Analyzing..."
             } else if is_analyzed {
@@ -3328,9 +3438,9 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             let pill_w = if is_analyzing || is_analyzed { 76 } else { 86 };
             let pill_rc = RECT {
                 left: r.right - 14 - pill_w,
-                top: r.top + 14,
+                top: r.top + 31,
                 right: r.right - 14,
-                bottom: r.top + 34,
+                bottom: r.top + 49,
             };
             let pill_bg = if is_analyzing {
                 pal.accent
@@ -3362,14 +3472,14 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             let mut st_rc = pill_rc;
             DrawTextW(hdc, &mut st_w, &mut st_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-            // Drive title & type subtitle
+            // Drive title (full width) & type subtitle
             SelectObject(hdc, state.font_bold.into());
             SetTextColor(hdc, pal.text_main);
             let mut title_w = to_wide(&d.display_title());
             let mut title_rc = RECT {
                 left: badge_rc.right + 10,
-                top: r.top + 12,
-                right: pill_rc.left - 8,
+                top: r.top + 11,
+                right: r.right - 14,
                 bottom: r.top + 30,
             };
             DrawTextW(hdc, &mut title_w, &mut title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -3384,9 +3494,9 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             let mut fs_w = to_wide(&fs_label);
             let mut fs_rc = RECT {
                 left: badge_rc.right + 10,
-                top: r.top + 30,
+                top: r.top + 31,
                 right: pill_rc.left - 8,
-                bottom: r.top + 46,
+                bottom: r.top + 49,
             };
             DrawTextW(hdc, &mut fs_w, &mut fs_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -3441,7 +3551,7 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
                 windows::Win32::Graphics::Gdi::DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
 
-            // Free / total text on bottom-left
+            // Free / total text (full width below progress bar)
             SetTextColor(hdc, pal.text_main);
             let mut free_w = to_wide(&format!(
                 "{} free of {}",
@@ -3450,9 +3560,9 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             ));
             let mut free_rc = RECT {
                 left: r.left + 14,
-                top: hit.open_rc.top,
-                right: hit.open_rc.left - 8,
-                bottom: hit.open_rc.bottom,
+                top: bar_bot + 7,
+                right: r.right - 14,
+                bottom: bar_bot + 25,
             };
             DrawTextW(hdc, &mut free_w, &mut free_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -3490,6 +3600,37 @@ unsafe fn paint_drive_cards(hdc: HDC, rc: &RECT, state: &AppState) {
             let mut an_w = to_wide("Analyze");
             let mut an_rc = hit.analyze_rc;
             DrawTextW(hdc, &mut an_w, &mut an_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        let _ = RestoreDC(hdc, saved);
+
+        if state.cards_max_scroll > 0 {
+            let tr = state.cards_sb_track;
+            let tb = CreateSolidBrush(pal.track_bg);
+            let tp = CreatePen(PS_SOLID, 1, pal.track_bg);
+            let ob = SelectObject(hdc, tb.into());
+            let op = SelectObject(hdc, tp.into());
+            let _ = RoundRect(hdc, tr.left, tr.top, tr.right, tr.bottom, 6, 6);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let _ = DeleteObject(tb.into());
+            let _ = DeleteObject(tp.into());
+
+            let th = state.cards_sb_thumb;
+            let th_col = if state.dragging_cards_scroll {
+                pal.accent
+            } else {
+                pal.text_muted
+            };
+            let hb = CreateSolidBrush(th_col);
+            let hp = CreatePen(PS_SOLID, 1, th_col);
+            let ob2 = SelectObject(hdc, hb.into());
+            let op2 = SelectObject(hdc, hp.into());
+            let _ = RoundRect(hdc, th.left, th.top, th.right, th.bottom, 6, 6);
+            SelectObject(hdc, ob2);
+            SelectObject(hdc, op2);
+            let _ = DeleteObject(hb.into());
+            let _ = DeleteObject(hp.into());
         }
 
         SelectObject(hdc, old_f);
